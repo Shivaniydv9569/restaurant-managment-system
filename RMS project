@@ -1,0 +1,346 @@
+# restaurant_system.py
+import tkinter as tk
+from tkinter import font, messagebox
+from typing import NamedTuple
+from itertools import cycle
+from datetime import datetime
+import csv
+import os
+
+# ----------------------------
+# Data structures
+# ----------------------------
+class MenuItem(NamedTuple):
+    id: int
+    name: str
+    price: float
+    category: str
+
+class OrderItem(NamedTuple):
+    item: MenuItem
+    qty: int
+
+# ----------------------------
+# Constants & Sample Menu
+# ----------------------------
+DEFAULT_MENU = [
+    MenuItem(1, "Margherita Pizza", 120, "Pizza"),
+    MenuItem(2, "corn Pizza", 150, "Pizza"),
+    MenuItem(3, "onion Pizza", 130, "Pizza"),
+    MenuItem(4, "capsium Pizza", 130, "Pizza"),
+    MenuItem(5, "Veg Extravaganza Pizza", 220, "Pizza"),
+    MenuItem(6, "pappy paneer Pizza", 180, "Pizza"),
+    MenuItem(7, "valcano Pizza", 300, "Pizza"),
+    MenuItem(8, "Cheese Burger", 50, "Burgers"),
+    MenuItem(9, "noodle Burger", 40, "Burgers"),
+    MenuItem(10, "aloo tikki Burger", 30, "Burgers"),
+    MenuItem(11, "French Fries", 100, "Sides"),
+    MenuItem(12, "Caesar Salad", 150, "Salads"),
+    MenuItem(13, "Cold Coffee", 199, "Drinks"),
+    MenuItem(14, "Coke", 20, "Drinks"),
+    MenuItem(15, "mazza", 20, "Drinks"),
+    MenuItem(16, "fanta", 20, "Drinks"),
+    MenuItem(17, "Lemonade", 120, "Drinks"),
+    MenuItem(18, "Chocolate Brownie", 50, "Desserts"),
+    MenuItem(19, "vanilla ice cream", 200, "vanilla ice cream"),
+    MenuItem(20, "Noodle", 120, "Noodle"),
+    MenuItem(21, "Manchoorian", 150, "Manchoorian"),
+    MenuItem(22, "spring roll", 120, "spring roll"),
+    MenuItem(23, "aloo tikki", 50, "aloo tikki"),
+    MenuItem(24, "dahi bhalle", 60, "dhai bhalle"),
+    MenuItem(25, "streamed momos", 60, "steamed momos"),
+    MenuItem(26, "fried momos", 80, "fried momos"),
+    MenuItem(27, "kurkure momos", 120, "kurkure momos"),
+]
+
+ORDERS_CSV = "orders.csv"
+
+# ----------------------------
+# Business logic: Restaurant
+# ----------------------------
+class Restaurant:
+    def __init__(self, menu=None):
+        self.menu = menu or DEFAULT_MENU
+        self.current_order: dict[int, OrderItem] = {}  # key: MenuItem.id -> OrderItem
+        self.order_id_cycle = cycle(range(1000, 10000))
+
+    def add_item(self, menu_item: MenuItem, qty: int = 1):
+        if menu_item.id in self.current_order:
+            existing = self.current_order[menu_item.id]
+            self.current_order[menu_item.id] = OrderItem(menu_item, existing.qty + qty)
+        else:
+            self.current_order[menu_item.id] = OrderItem(menu_item, qty)
+
+    def remove_item(self, menu_item_id: int):
+        if menu_item_id in self.current_order:
+            del self.current_order[menu_item_id]
+
+    def change_qty(self, menu_item_id: int, delta: int):
+        if menu_item_id in self.current_order:
+            existing = self.current_order[menu_item_id]
+            new_qty = existing.qty + delta
+            if new_qty <= 0:
+                self.remove_item(menu_item_id)
+            else:
+                self.current_order[menu_item_id] = OrderItem(existing.item, new_qty)
+
+    def clear_order(self):
+        self.current_order = {}
+
+    def subtotal(self) -> float:
+        return sum(item.item.price * item.qty for item in self.current_order.values())
+
+    def tax(self, rate=0.07) -> float:
+        return round(self.subtotal() * rate, 2)
+
+    def total(self, rate=0.07) -> float:
+        return round(self.subtotal() + self.tax(rate), 2)
+
+    def place_order(self, customer_name: str = "Walk-in") -> dict:
+        # Save order to CSV (append)
+        order_id = next(self.order_id_cycle)
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        items_text = "; ".join(f"{oi.item.name} x{oi.qty}" for oi in self.current_order.values()) or "No items"
+        subtotal = self.subtotal()
+        tax = self.tax()
+        total = self.total()
+        os.makedirs(os.path.dirname(ORDERS_CSV) or ".", exist_ok=True)
+        write_header = not os.path.exists(ORDERS_CSV)
+        with open(ORDERS_CSV, "a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            if write_header:
+                writer.writerow(["order_id", "timestamp", "customer", "items", "subtotal", "tax", "total"])
+            writer.writerow([order_id, now, customer_name, items_text, f"{subtotal:.2f}", f"{tax:.2f}", f"{total:.2f}"])
+        # Return a summary
+        summary = {
+            "order_id": order_id,
+            "timestamp": now,
+            "customer": customer_name,
+            "items": items_text,
+            "subtotal": subtotal,
+            "tax": tax,
+            "total": total,
+        }
+        self.clear_order()
+        return summary
+
+# ----------------------------
+# UI: tkinter application
+# ----------------------------
+class RestaurantApp(tk.Tk):
+    def __init__(self, restaurant: Restaurant):
+        super().__init__()
+        self.title("🍽️ Restaurant Management System")
+        self.configure(bg="#222831")
+        self.restaurant = restaurant
+        self._menu_buttons = {}
+        self._selected_item_id = None
+
+        self._create_menu_bar()
+        self._create_header()
+        self._create_main_frames()
+        self._populate_menu()
+        self._update_order_display()
+
+    def _create_menu_bar(self):
+        menu_bar = tk.Menu(master=self)
+        self.config(menu=menu_bar)
+        file_menu = tk.Menu(master=menu_bar, tearoff=0)
+        file_menu.add_command(label="🆕 New Order", command=self._new_order)
+        file_menu.add_command(label="💾 Save Current Order (to CSV)", command=self._save_temp_order)
+        file_menu.add_separator()
+        file_menu.add_command(label="❌ Exit", command=self.destroy)
+        menu_bar.add_cascade(label="File", menu=file_menu)
+
+    def _create_header(self):
+        header = tk.Frame(master=self, bg="#393E46", pady=10)
+        header.pack(fill=tk.X)
+        self.title_label = tk.Label(
+            master=header,
+            text="Welcome — Place Orders Quickly",
+            font=font.Font(size=20, weight="bold"),
+            bg="#393E46",
+            fg="#FFD369",
+            pady=6
+        )
+        self.title_label.pack()
+
+    def _create_main_frames(self):
+        container = tk.Frame(master=self, bg="#222831")
+        container.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        # Left: Menu grid
+        self.menu_frame = tk.LabelFrame(master=container, text="Menu", fg="#FFD369", bg="#222831", padx=8, pady=8)
+        self.menu_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0,10))
+
+        # Right: Order summary
+        right_frame = tk.Frame(master=container, bg="#222831")
+        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, padx=(10,0))
+
+        order_frame = tk.LabelFrame(master=right_frame, text="Current Order", fg="#FFD369", bg="#222831", padx=8, pady=8)
+        order_frame.pack(fill=tk.BOTH, expand=True)
+
+        # Order listbox
+        self.order_listbox = tk.Listbox(order_frame, width=40, height=12, bd=3, relief="sunken", font=font.Font(size=12))
+        self.order_listbox.pack(padx=4, pady=4)
+
+        # Controls under order
+        controls = tk.Frame(order_frame, bg="#222831")
+        controls.pack(fill=tk.X, pady=(6,0))
+
+        self.qty_button = tk.Button(controls, text="+", width=3, command=self._increase_qty)
+        self.qty_button.grid(row=0, column=0, padx=3)
+        self.qty_button2 = tk.Button(controls, text="-", width=3, command=self._decrease_qty)
+        self.qty_button2.grid(row=0, column=1, padx=3)
+        self.remove_button = tk.Button(controls, text="Remove", command=self._remove_selected)
+        self.remove_button.grid(row=0, column=2, padx=6)
+        self.clear_button = tk.Button(controls, text="Clear Order", command=self._new_order)
+        self.clear_button.grid(row=0, column=3, padx=6)
+
+        # Totals
+        totals_frame = tk.Frame(order_frame, bg="#222831")
+        totals_frame.pack(fill=tk.X, pady=(8,0))
+        self.subtotal_label = tk.Label(totals_frame, text="Subtotal: ₹0.00", anchor="w", bg="#222831", fg="#EEEEEE", font=font.Font(size=12))
+        self.subtotal_label.pack(fill=tk.X)
+        self.tax_label = tk.Label(totals_frame, text="Tax: ₹0.00", anchor="w", bg="#222831", fg="#EEEEEE", font=font.Font(size=12))
+        self.tax_label.pack(fill=tk.X)
+        self.total_label = tk.Label(totals_frame, text="Total: ₹0.00", anchor="w", bg="#222831", fg="#FFD369", font=font.Font(size=14, weight="bold"))
+        self.total_label.pack(fill=tk.X, pady=(4,0))
+
+        # Place order button
+        place_frame = tk.Frame(right_frame, bg="#222831", pady=8)
+        place_frame.pack(fill=tk.X, pady=(10,0))
+        self.customer_entry = tk.Entry(place_frame)
+        self.customer_entry.insert(0, "Customer name (optional)")
+        self.customer_entry.pack(side=tk.LEFT, padx=(0,8), fill=tk.X, expand=True)
+        self.place_button = tk.Button(place_frame, text="Place Order", bg="#00ADB5", fg="#222831", command=self._place_order)
+        self.place_button.pack(side=tk.LEFT)
+
+    def _populate_menu(self):
+        # Show menu items as buttons in categories (simple grid)
+        cols = 2
+        for idx, menu_item in enumerate(self.restaurant.menu):
+            r = idx // cols
+            c = idx % cols
+            btn = tk.Button(
+                master=self.menu_frame,
+                text=f"{menu_item.name}\n₹{menu_item.price:.2f}",
+                font=font.Font(size=12, weight="bold"),
+                wraplength=140,
+                justify="center",
+                width=18,
+                height=3,
+                bg="#00ADB5",
+                fg="#222831",
+                relief="raised",
+                bd=3,
+                command=lambda mi=menu_item: self._add_to_order(mi)
+            )
+            btn.grid(row=r, column=c, padx=6, pady=6, sticky="nsew")
+            self._menu_buttons[menu_item.id] = btn
+
+    # ----------------------------
+    # UI actions
+    # ----------------------------
+    def _add_to_order(self, menu_item: MenuItem):
+        self.restaurant.add_item(menu_item, qty=1)
+        self._update_order_display()
+        self._flash_button(menu_item.id)
+
+    def _flash_button(self, menu_item_id: int):
+        btn = self._menu_buttons.get(menu_item_id)
+        if not btn:
+            return
+        original = btn.cget("bg")
+        btn.config(bg="#FFD369")
+        self.after(200, lambda: btn.config(bg=original))
+
+    def _update_order_display(self):
+        self.order_listbox.delete(0, tk.END)
+        for oi in self.restaurant.current_order.values():
+            self.order_listbox.insert(tk.END, f"{oi.item.name}  x{oi.qty}   — ₹{oi.item.price * oi.qty:.2f}")
+        self.subtotal_label.config(text=f"Subtotal: ₹{self.restaurant.subtotal():.2f}")
+        self.tax_label.config(text=f"Tax: ₹{self.restaurant.tax():.2f}")
+        self.total_label.config(text=f"Total: ₹{self.restaurant.total():.2f}")
+
+    def _get_selected_order_item_id(self):
+        idx = self.order_listbox.curselection()
+        if not idx:
+            return None
+        text = self.order_listbox.get(idx)
+        # Find matching order item by name in displayed text
+        for oi in self.restaurant.current_order.values():
+            if oi.item.name in text:
+                return oi.item.id
+        return None
+
+    def _increase_qty(self):
+        menu_item_id = self._get_selected_order_item_id()
+        if menu_item_id is None:
+            messagebox.showinfo("Select item", "Please select an order item to increase quantity.")
+            return
+        self.restaurant.change_qty(menu_item_id, +1)
+        self._update_order_display()
+
+    def _decrease_qty(self):
+        menu_item_id = self._get_selected_order_item_id()
+        if menu_item_id is None:
+            messagebox.showinfo("Select item", "Please select an order item to decrease quantity.")
+            return
+        self.restaurant.change_qty(menu_item_id, -1)
+        self._update_order_display()
+
+    def _remove_selected(self):
+        menu_item_id = self._get_selected_order_item_id()
+        if menu_item_id is None:
+            messagebox.showinfo("Select item", "Please select an order item to remove.")
+            return
+        self.restaurant.remove_item(menu_item_id)
+        self._update_order_display()
+
+    def _new_order(self):
+        if self.restaurant.current_order:
+            if not messagebox.askyesno("Clear Order", "Start a new order? (current order will be cleared)"):
+                return
+        self.restaurant.clear_order()
+        self._update_order_display()
+
+    def _save_temp_order(self):
+        # Save current order snapshot with customer name "temp"
+        if not self.restaurant.current_order:
+            messagebox.showinfo("No items", "No items in the order to save.")
+            return
+        summary = self.restaurant.place_order(customer_name="Temp Save")
+        # since place_order clears order, if we want to keep it, re-add items (but we will just inform)
+        messagebox.showinfo("Saved", f"Order saved (id {summary['order_id']}). It was treated as a placed order.")
+
+    def _place_order(self):
+        if not self.restaurant.current_order:
+            messagebox.showinfo("No items", "Add items to the order before placing.")
+            return
+        name = self.customer_entry.get().strip()
+        if not name or name == "Customer name (optional)":
+            name = "Walk-in"
+        summary = self.restaurant.place_order(customer_name=name)
+        # Show confirmation
+        msg = (
+            f"Order Placed!\n\nOrder ID: {summary['order_id']}\nCustomer: {summary['customer']}\n"
+            f"Items: {summary['items']}\n\nSubtotal: ₹{summary['subtotal']:.2f}\nTax: ₹{summary['tax']:.2f}\n"
+            f"Total: ₹{summary['total']:.2f}\n\nSaved to {ORDERS_CSV}"
+        )
+        messagebox.showinfo("Order Confirmed", msg)
+        self._update_order_display()
+        # reset customer entry
+        self.customer_entry.delete(0, tk.END)
+        self.customer_entry.insert(0, "Customer name (optional)")
+
+# ----------------------------
+# Main execution
+# ----------------------------
+def main():
+    restaurant = Restaurant()
+    app = RestaurantApp(restaurant)
+    app.mainloop()
+
+if __name__ == "__main__":
+    main()
